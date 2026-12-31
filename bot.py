@@ -1,35 +1,55 @@
+
 import asyncio
 import logging
+import sys
+
 from aiogram import Bot, Dispatcher
-from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
-from aiogram.fsm.storage.memory import MemoryStorage
+from aiogram.client.default import DefaultBotProperties
+from aiogram.types import BotCommand
 
-from config import BOT_TOKEN
-import database as db
-from handlers.user import router as user_router
-from handlers.admin import router as admin_router
+from config import BOT_TOKEN, ADMIN_ID
+from database import init_db
+from handlers import user_router, admin_router
 
-logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger(__name__)
 
 async def main():
-    await db.init_db()
+    if not BOT_TOKEN:
+        raise RuntimeError("BOT_TOKEN Railway Variables ішіне енгізілмеген!")
+
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
+        stream=sys.stdout,
+    )
+
+    await init_db()
+
     bot = Bot(
         token=BOT_TOKEN,
-        default=DefaultBotProperties(parse_mode=ParseMode.HTML)
+        default=DefaultBotProperties(
+            parse_mode=ParseMode.HTML
+        ),
     )
-    storage = MemoryStorage()
-    dp = Dispatcher(storage=storage)
+
+    dp = Dispatcher()
 
     dp.include_router(admin_router)
     dp.include_router(user_router)
 
-    logger.info("Бот іске қосылды...")
-    await dp.start_polling(bot)
+    await bot.set_my_commands([
+        BotCommand(command="start", description="Ботты іске қосу"),
+    ])
+
+    try:
+        logging.info("Бот іске қосылуда...")
+        await dp.start_polling(
+            bot,
+            allowed_updates=dp.resolve_used_update_types(),
+        )
+    finally:
+        await bot.session.close()
+
 
 if __name__ == "__main__":
-    try:
-        asyncio.run(main())
-    except (KeyboardInterrupt, SystemExit):
-        logger.info("Бот тоқтатылды.")
+    asyncio.run(main())
