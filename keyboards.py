@@ -1,6 +1,7 @@
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
+
 def language_kb() -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.row(
@@ -13,32 +14,39 @@ def language_kb() -> InlineKeyboardMarkup:
     )
     return builder.as_markup()
 
-def age_kb() -> InlineKeyboardMarkup:
+
+def age_kb(lang: str = "kz") -> InlineKeyboardMarkup:
+    texts = {
+        "kz": ("✅ 18 жастамын", "❌ 18-ге толмадым"),
+        "ru": ("✅ Мне есть 18", "❌ Мне нет 18"),
+        "en": ("✅ I am 18+", "❌ I am under 18"),
+        "emoji": ("✅ 18+", "❌ <18")
+    }
+    yes, no = texts.get(lang, texts["kz"])
+
     builder = InlineKeyboardBuilder()
     builder.row(
-        InlineKeyboardButton(text="✅ 18 жастамын", callback_data="age_yes"),
-        InlineKeyboardButton(text="❌ 18-ге толмадым", callback_data="age_no")
+        InlineKeyboardButton(text=yes, callback_data="age_yes"),
+        InlineKeyboardButton(text=no, callback_data="age_no")
     )
     return builder.as_markup()
 
+
 def main_menu_kb(lang: str = "kz") -> InlineKeyboardMarkup:
+    texts = {
+        "kz": ("📷 Фото көру", "🎬 Видео көру", "🔗 Дос шақыру"),
+        "ru": ("📷 Смотреть фото", "🎬 Смотреть видео", "🔗 Пригласить друга"),
+        "en": ("📷 View photos", "🎬 View videos", "🔗 Invite a friend"),
+        "emoji": ("📷 Фото", "🎬 Видео", "🔗 Дос шақыру")
+    }
+    photo, video, referral = texts.get(lang, texts["kz"])
+
     builder = InlineKeyboardBuilder()
-    # Тілдер
-    builder.row(
-        InlineKeyboardButton(text="Қазақша 🇰🇿", callback_data="menu_lang_kz"),
-        InlineKeyboardButton(text="Русский 🇷🇺", callback_data="menu_lang_ru")
-    )
-    builder.row(
-        InlineKeyboardButton(text="English 🇬🇧", callback_data="menu_lang_en"),
-        InlineKeyboardButton(text="👶🍭", callback_data="menu_lang_emoji")
-    )
-    # Негізгі
-    builder.row(
-        InlineKeyboardButton(text="🔗 Реферал", callback_data="menu_referral"),
-        InlineKeyboardButton(text="📷 Фото жіберу", callback_data="menu_photo"),
-        InlineKeyboardButton(text="🎬 Видео жіберу", callback_data="menu_video")
-    )
+    builder.row(InlineKeyboardButton(text=photo, callback_data="menu_photo"))
+    builder.row(InlineKeyboardButton(text=video, callback_data="menu_video"))
+    builder.row(InlineKeyboardButton(text=referral, callback_data="menu_referral"))
     return builder.as_markup()
+
 
 def content_type_kb(genre: str) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
@@ -51,25 +59,47 @@ def content_type_kb(genre: str) -> InlineKeyboardMarkup:
     )
     return builder.as_markup()
 
-def after_media_kb(balance: float) -> InlineKeyboardMarkup:
+
+def after_media_kb(balance: float, lang: str = "kz") -> InlineKeyboardMarkup:
+    texts = {
+        "kz": ("💰 Баланс: {:.1f}", "⬅️ Артқа"),
+        "ru": ("💰 Баланс: {:.1f}", "⬅️ Назад"),
+        "en": ("💰 Balance: {:.1f}", "⬅️ Back"),
+        "emoji": ("💰 {:.1f}", "⬅️")
+    }
+    balance_text, back_text = texts.get(lang, texts["kz"])
+
     builder = InlineKeyboardBuilder()
     builder.row(
-        InlineKeyboardButton(text=f"💰 Баланс: {balance:.1f}", callback_data="noop")
+        InlineKeyboardButton(
+            text=balance_text.format(balance),
+            callback_data="noop"
+        )
     )
     builder.row(
-        InlineKeyboardButton(text="⬅️ Артқа", callback_data="back_to_menu")
+        InlineKeyboardButton(text=back_text, callback_data="back_to_menu")
     )
     return builder.as_markup()
 
-def referral_kb(link: str) -> InlineKeyboardMarkup:
+
+def referral_kb(link: str, lang: str = "kz") -> InlineKeyboardMarkup:
+    labels = {
+        "kz": ("🔗 Сілтемені ашу", "⬅️ Артқа"),
+        "ru": ("🔗 Открыть ссылку", "⬅️ Назад"),
+        "en": ("🔗 Open link", "⬅️ Back"),
+        "emoji": ("🔗 Ссылка", "⬅️")
+    }
+    link_text, back_text = labels.get(lang, labels["kz"])
+
     builder = InlineKeyboardBuilder()
     builder.row(
-        InlineKeyboardButton(text="🔗 Сілтемені көшіру", url=link)
+        InlineKeyboardButton(text=link_text, url=link)
     )
     builder.row(
-        InlineKeyboardButton(text="⬅️ Артқа", callback_data="back_to_menu")
+        InlineKeyboardButton(text=back_text, callback_data="back_to_menu")
     )
     return builder.as_markup()
+
 
 def admin_kb() -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
@@ -90,6 +120,7 @@ def admin_kb() -> InlineKeyboardMarkup:
     )
     return builder.as_markup()
 
+
 def admin_genre_kb() -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.row(
@@ -105,6 +136,7 @@ def admin_genre_kb() -> InlineKeyboardMarkup:
     )
     return builder.as_markup()
 
+
 def admin_media_type_kb(genre: str) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.row(
@@ -115,6 +147,7 @@ def admin_media_type_kb(genre: str) -> InlineKeyboardMarkup:
         InlineKeyboardButton(text="⬅️ Артқа", callback_data="admin_add_content")
     )
     return builder.as_markup()
+
 
 def admin_cost_type_kb() -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
@@ -127,12 +160,14 @@ def admin_cost_type_kb() -> InlineKeyboardMarkup:
     )
     return builder.as_markup()
 
+
 def back_admin_kb() -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.row(
         InlineKeyboardButton(text="⬅️ Админ меню", callback_data="admin_back")
     )
     return builder.as_markup()
+
 
 def confirm_kb(yes_data: str, no_data: str = "admin_back") -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
