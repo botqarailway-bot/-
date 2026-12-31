@@ -1,466 +1,237 @@
+import logging
 
-import asyncio
-from aiogram import Router, F, Bot
-from aiogram.types import Message, CallbackQuery
-from aiogram.filters import CommandStart, CommandObject
+from aiogram import Router, F
+from aiogram.types import CallbackQuery, Message
+from aiogram.filters import CommandStart
 from aiogram.fsm.context import FSMContext
-from aiogram.exceptions import TelegramBadRequest
 
 import database as db
-from keyboards import (
-    language_kb, age_kb, main_menu_kb,
-    after_media_kb, referral_kb
+from keyboards.user import (
+    language_keyboard,
+    age_keyboard,
+    main_menu_keyboard,
+    media_menu_keyboard,
+    back_keyboard,
 )
-from handlers.utils.texts import t
-from config import START_BALANCE, MEDIA_DELETE_AFTER, ADMIN_ID
+from utils.texts import t
+from utils.balance import get_user_balance
 
 router = Router()
-
-
-async def safe_delete(bot: Bot, chat_id: int, message_id: int):
-    try:
-        await bot.delete_message(chat_id, message_id)
-    except Exception:
-        pass
-
-
-async def clear_user_history(bot: Bot, user_id: int):
-    ids = await db.get_message_ids(user_id)
-    for mid in ids:
-        await safe_delete(bot, user_id, mid)
-    await db.clear_message_ids(user_id)
-
-
-async def send_and_track(bot: Bot, user_id: int, text: str = None, reply_markup=None, **kwargs):
-    msg = await bot.send_message(
-        user_id, text, reply_markup=reply_markup, **kwargs
-    )
-    await db.save_message_id(user_id, msg.message_id)
-    return msg
-
-
-async def delete_previous_and_send(bot: Bot, user_id: int, text: str = None, reply_markup=None, **kwargs):
-    await clear_user_history(bot, user_id)
-    return await send_and_track(
-        bot, user_id, text=text, reply_markup=reply_markup, **kwargs
-    )
-
-
-async def show_main_menu(bot: Bot, user_id: int):
-    user = await db.get_user(user_id)
-
-    if not user or not user.get("is_18") or await db.is_user_blocked(user_id):
-        return
-
-    lang = user.get("language") or "kz"
-    balance = user.get("balance") or 0
-    text = t(lang, "main_menu", balance=balance)
-
-    banner = await db.get_banner()
-    await clear_user_history(bot, user_id)
-
-    if banner and banner.get("file_id"):
-        try:
-            if banner["media_type"] == "photo":
-                msg = await bot.send_photo(
-                    user_id,
-                    banner["file_id"],
-                    caption=banner.get("text") or text,
-                    reply_markup=main_menu_kb(lang)
-                )
-            else:
-                msg = await bot.send_video(
-                    user_id,
-                    banner["file_id"],
-                    caption=banner.get("text") or text,
-                    reply_markup=main_menu_kb(lang)
-                )
-
-            await db.save_message_id(user_id, msg.message_id)
-            return
-        except Exception:
-            pass
-
-    await send_and_track(
-        bot, user_id, text=text,
-        reply_markup=main_menu_kb(lang)
-    )
+logger = logging.getLogger(__name__)
 
 
 @router.message(CommandStart())
-async def cmd_start(
-    message: Message,
-    bot: Bot,
-    command: CommandObject,
-    state: FSMContext
-):
+async def start_handler(message: Message, state: FSMContext):
     await state.clear()
 
     user_id = message.from_user.id
-    username = message.from_user.username
+    user = await db.get_user(user_id)
 
-    if await db.is_user_blocked(user_id):
-        await clear_user_history(bot, user_id)
+    if user and (user["blocked"] or not user["age_verified"] and user.get("age_denied", 0)):
         return
+
+    if not user:
+        await db.add_user(user_id)
 
     user = await db.get_user(user_id)
 
-    referrer_id = None
-    if command.args and command.args.startswith("ref_"):
-        try:
-            referrer_id = int(command.args.split("_")[1])
-            if referrer_id == user_id:
-                referrer_id = None
-        except Exception:
-            referrer_id = None
-
-    if not user:
-        await db.create_user(user_id, username, referrer_id)
-        user = await db.get_user(user_id)
-
-    if user.get("is_underage"):
-        await clear_user_history(bot, user_id)
-        return
-
-    lang = user.get("language")
-
-    # Тілді тек бірінші рет таңдатады
-    if not lang:
-        await delete_previous_and_send(
-            bot, user_id,
-            text=t("kz", "choose_lang"),
-            reply_markup=language_kb()
+    if user and user["age_verified"]:
+        lang = user["language"] or "kk"
+        await message.answer(
+            t("welcome", lang),
+            reply_markup=main_menu_keyboard(lang),
         )
         return
 
-    # Жасы әлі расталмаса, тек жасын сұрайды
-    if not user.get("is_18"):
-        await delete_previous_and_send(
-            bot, user_id,
-            text=t(lang, "ask_age"),
-            reply_markup=age_kb(lang)
-        )
-        return
-
-    await show_main_menu(bot, user_id)
+    await message.answer(
+        t("choose_language", "kk"),
+        reply_markup=language_keyboard(),
+    )
 
 
 @router.callback_query(F.data.startswith("lang_"))
-async def on_language(callback: CallbackQuery, bot: Bot):
+async def language_handler(callback: CallbackQuery):
+    lang = callback.data.replace("lang_", "")
+
+    if lang not in ("kk", "ru", "en"):
+        await callback.answer("Қате тіл таңдалды.", show_alert=True)
+        return
+
+    await db.set_language(callback.from_user.id, lang)
+
+    await callback.message.edit_text(
+        t("age_question", lang),
+        reply_markup=age_keyboard(lang),
+    )
     await callback.answer()
 
-    user_id = callback.from_user.id
 
-    if await db.is_user_blocked(user_id):
+@router.callback_query(F.data.startswith("change_"))
+async def change_language_handler(callback: CallbackQuery):
+    lang = callback.data.replace("change_", "")
+
+    if lang not in ("kk", "ru", "en"):
+        await callback.answer()
         return
 
-    lang_code = callback.data.split("_", 1)[1]
+    await db.set_language(callback.from_user.id, lang)
 
-    if lang_code not in ("kz", "ru", "en", "emoji"):
-        return
+    user = await db.get_user(callback.from_user.id)
 
-    await db.update_user(user_id, language=lang_code)
-
-    text = t(lang_code, "ask_age")
-
-    try:
+    if user and user["age_verified"]:
         await callback.message.edit_text(
-            text,
-            reply_markup=age_kb(lang_code)
+            t("welcome", lang),
+            reply_markup=main_menu_keyboard(lang),
         )
-    except TelegramBadRequest:
-        await delete_previous_and_send(
-            bot, user_id,
-            text=text,
-            reply_markup=age_kb(lang_code)
+    else:
+        await callback.message.edit_text(
+            t("age_question", lang),
+            reply_markup=age_keyboard(lang),
         )
+
+    await callback.answer()
 
 
 @router.callback_query(F.data == "age_yes")
-async def on_age_yes(callback: CallbackQuery, bot: Bot):
-    await callback.answer()
-
+async def age_yes_handler(callback: CallbackQuery):
     user_id = callback.from_user.id
     user = await db.get_user(user_id)
 
-    if not user or await db.is_user_blocked(user_id):
+    if user and user["blocked"]:
+        await callback.answer("Қол жеткізу шектелген.", show_alert=True)
         return
 
-    if not user.get("language"):
-        await callback.answer(
-            "Алдымен тілді таңдаңыз",
-            show_alert=True
-        )
-        return
+    await db.verify_age(user_id)
 
-    await db.update_user(
-        user_id,
-        is_18=1,
-        is_underage=0
+    user = await db.get_user(user_id)
+    lang = user["language"] or "kk"
+
+    await callback.message.edit_text(
+        t("welcome", lang),
+        reply_markup=main_menu_keyboard(lang),
     )
-
-    current_balance = user.get("balance") or 0
-
-    if current_balance < START_BALANCE:
-        await db.update_user(user_id, balance=START_BALANCE)
-
-    # Реферал сыйақысы
-    referrer_id = user.get("referrer_id")
-
-    if referrer_id:
-        referrer = await db.get_user(referrer_id)
-
-        if (
-            referrer
-            and referrer.get("is_18")
-            and not await db.is_user_blocked(referrer_id)
-        ):
-            reward = await db.get_referral_reward(
-                referrer.get("referrals_count", 0)
-            )
-
-            await db.add_balance(referrer_id, reward)
-            await db.increment_referrals(referrer_id)
-
-            try:
-                name = callback.from_user.first_name or "User"
-                ref_lang = referrer.get("language") or "kz"
-                new_bal = (referrer.get("balance") or 0) + reward
-
-                await bot.send_message(
-                    referrer_id,
-                    t(
-                        ref_lang,
-                        "referral_success",
-                        name=name,
-                        amount=reward,
-                        balance=new_bal
-                    )
-                )
-            except Exception:
-                pass
-
-    await show_main_menu(bot, user_id)
+    await callback.answer()
 
 
 @router.callback_query(F.data == "age_no")
-async def on_age_no(callback: CallbackQuery, bot: Bot):
-    await callback.answer()
-
-    user_id = callback.from_user.id
-    user = await db.get_user(user_id)
-    lang = (user.get("language") if user else "kz") or "kz"
-
-    await db.update_user(
-        user_id,
-        is_underage=1,
-        is_18=0
-    )
-
-    text = t(lang, "underage")
-
-    try:
-        await callback.message.edit_text(text, reply_markup=None)
-    except Exception:
-        await bot.send_message(user_id, text)
-
-    await asyncio.sleep(1)
-    await clear_user_history(bot, user_id)
-
-
-async def process_media(
-    callback: CallbackQuery,
-    bot: Bot,
-    media_type: str
-):
+async def age_no_handler(callback: CallbackQuery):
     user_id = callback.from_user.id
 
-    if await db.is_user_blocked(user_id):
-        await callback.answer()
-        return
+    await db.block_user(user_id)
 
     user = await db.get_user(user_id)
+    lang = user["language"] if user else "kk"
 
-    if not user or not user.get("is_18"):
-        await callback.answer("Алдымен /start басыңыз", show_alert=True)
-        return
-
-    lang = user.get("language") or "kz"
-    balance = user.get("balance") or 0
-
-    if media_type == "photo":
-        cost = await db.get_photo_cost()
-    else:
-        cost = await db.get_video_cost()
-
-    if balance < cost:
-        await callback.answer()
-
-        photo_cost = await db.get_photo_cost()
-        video_cost = await db.get_video_cost()
-
-        me = await bot.get_me()
-        link = f"https://t.me/{me.username}?start=ref_{user_id}"
-
-        text = t(
-            lang,
-            "not_enough_balance",
-            photo_cost=photo_cost,
-            video_cost=video_cost
-        )
-
-        text += f"\n\n🔗 {link}"
-
-        await delete_previous_and_send(
-            bot, user_id,
-            text=text,
-            reply_markup=referral_kb(link, lang)
-        )
-        return
-
-    # Контент тілге және түрге сәйкес алынады
-    content = await db.get_random_content(lang, media_type)
-
-    if not content:
-        await callback.answer()
-
-        await delete_previous_and_send(
-            bot, user_id,
-            text=t(lang, "no_content"),
-            reply_markup=main_menu_kb(lang)
-        )
-        return
-
-    success = await db.deduct_balance(user_id, cost)
-
-    if not success:
-        await callback.answer(
-            "Баланс жеткіліксіз",
-            show_alert=True
-        )
-        return
-
+    await callback.message.edit_text(
+        t("age_denied", lang),
+    )
     await callback.answer()
 
-    new_balance = balance - cost
 
-    await clear_user_history(bot, user_id)
+@router.callback_query(F.data == "open_photo")
+async def open_photo_handler(callback: CallbackQuery):
+    await show_media(callback, "photo")
 
-    caption = (
-        content.get("caption")
-        or t(lang, "balance_after", balance=new_balance)
-    )
 
-    markup = after_media_kb(new_balance, lang)
+@router.callback_query(F.data == "open_video")
+async def open_video_handler(callback: CallbackQuery):
+    await show_media(callback, "video")
 
-    try:
-        if media_type == "photo":
-            msg = await bot.send_photo(
-                user_id,
-                content["file_id"],
-                caption=caption,
-                reply_markup=markup
-            )
-        else:
-            msg = await bot.send_video(
-                user_id,
-                content["file_id"],
-                caption=caption,
-                reply_markup=markup
+
+async def show_media(callback: CallbackQuery, media_type: str):
+    user = await db.get_user(callback.from_user.id)
+
+    if not user or user["blocked"] or not user["age_verified"]:
+        await callback.answer("Қол жеткізу жоқ.", show_alert=True)
+        return
+
+    lang = user["language"] or "kk"
+
+    media = await db.get_media(media_type, lang)
+
+    if not media:
+        await callback.message.edit_text(
+            t("no_media", lang),
+            reply_markup=back_keyboard(lang),
+        )
+        await callback.answer()
+        return
+
+    balance = await get_user_balance(callback.from_user.id)
+    price = await db.get_price(media_type)
+
+    for item in media:
+        try:
+            caption = t(
+                "media_caption",
+                lang,
+                balance=balance,
+                price=price,
             )
 
-        await db.save_message_id(user_id, msg.message_id)
+            if media_type == "photo":
+                sent = await callback.message.answer_photo(
+                    item["file_id"],
+                    caption=caption,
+                    reply_markup=back_keyboard(lang),
+                )
+            else:
+                sent = await callback.message.answer_video(
+                    item["file_id"],
+                    caption=caption,
+                    reply_markup=back_keyboard(lang),
+                )
 
-        async def auto_delete():
-            await asyncio.sleep(MEDIA_DELETE_AFTER)
-            await safe_delete(bot, user_id, msg.message_id)
+        except Exception:
+            logger.exception("Медиа жіберу қатесі: %s", item["id"])
 
-        asyncio.create_task(auto_delete())
-
-    except Exception:
-        await db.add_balance(user_id, cost)
-
-        await send_and_track(
-            bot, user_id,
-            text=t(lang, "coming_soon"),
-            reply_markup=main_menu_kb(lang)
-        )
-
-
-@router.callback_query(F.data == "menu_photo")
-async def on_menu_photo(callback: CallbackQuery, bot: Bot):
-    await process_media(callback, bot, "photo")
-
-
-@router.callback_query(F.data == "menu_video")
-async def on_menu_video(callback: CallbackQuery, bot: Bot):
-    await process_media(callback, bot, "video")
-
-
-@router.callback_query(F.data == "menu_referral")
-async def on_referral(callback: CallbackQuery, bot: Bot):
-    await callback.answer()
-
-    user_id = callback.from_user.id
-
-    if await db.is_user_blocked(user_id):
-        return
-
-    user = await db.get_user(user_id)
-
-    if not user:
-        return
-
-    lang = user.get("language") or "kz"
-
-    me = await bot.get_me()
-    link = f"https://t.me/{me.username}?start=ref_{user_id}"
-
-    reward = await db.get_referral_reward(
-        user.get("referrals_count", 0)
-    )
-
-    count = user.get("referrals_count", 0)
-
-    text = t(
-        lang,
-        "referral_text",
-        link=link,
-        reward=reward,
-        count=count
-    )
-
-    await delete_previous_and_send(
-        bot, user_id,
-        text=text,
-        reply_markup=referral_kb(link, lang)
-    )
-
-
-@router.callback_query(F.data == "back_to_menu")
-async def on_back_to_menu(callback: CallbackQuery, bot: Bot):
-    await callback.answer()
-
-    user_id = callback.from_user.id
-
-    if await db.is_user_blocked(user_id):
-        return
-
-    await show_main_menu(bot, user_id)
-
-
-@router.callback_query(F.data == "noop")
-async def on_noop(callback: CallbackQuery):
     await callback.answer()
 
 
-@router.message(F.text)
-async def ignore_text(message: Message, bot: Bot):
-    user_id = message.from_user.id
+@router.callback_query(F.data == "back_menu")
+async def back_menu_handler(callback: CallbackQuery):
+    user = await db.get_user(callback.from_user.id)
 
-    if await db.is_user_blocked(user_id):
-        await clear_user_history(bot, user_id)
+    if not user or user["blocked"] or not user["age_verified"]:
+        await callback.answer("Қол жеткізу жоқ.", show_alert=True)
         return
 
-    if user_id != ADMIN_ID:
+    lang = user["language"] or "kk"
+
+    await callback.message.edit_text(
+        t("welcome", lang),
+        reply_markup=main_menu_keyboard(lang),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "referral")
+async def referral_handler(callback: CallbackQuery):
+    user = await db.get_user(callback.from_user.id)
+
+    if not user or user["blocked"] or not user["age_verified"]:
+        await callback.answer("Қол жеткізу жоқ.", show_alert=True)
         return
+
+    lang = user["language"] or "kk"
+
+    await callback.message.edit_text(
+        t("referral", lang),
+        reply_markup=back_keyboard(lang),
+    )
+    await callback.answer()
+
+
+@router.message()
+async def unknown_message_handler(message: Message):
+    user = await db.get_user(message.from_user.id)
+
+    if not user or user["blocked"] or not user["age_verified"]:
+        return
+
+    lang = user["language"] or "kk"
+
+    await message.answer(
+        t("choose_media", lang),
+        reply_markup=main_menu_keyboard(lang),
+    )
