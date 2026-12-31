@@ -1,3 +1,4 @@
+
 import logging
 
 from aiogram import Router, F
@@ -10,11 +11,16 @@ from keyboards.user import (
     language_keyboard,
     age_keyboard,
     main_menu_keyboard,
-    media_menu_keyboard,
     back_keyboard,
 )
 from utils.texts import t
-from utils.balance import get_user_balance
+from utils.balance import (
+    get_user_balance,
+    get_media_price,
+    purchase_media,
+    reward_referrer,
+)
+from utils.cleanup import schedule_deletion
 
 router = Router()
 logger = logging.getLogger(__name__)
@@ -25,13 +31,32 @@ async def start_handler(message: Message, state: FSMContext):
     await state.clear()
 
     user_id = message.from_user.id
+    args = message.text.split(maxsplit=1)
+    referral_id = None
+
+    if len(args) > 1:
+        payload = args[1].strip()
+        if payload.startswith("ref_"):
+            try:
+                referral_id = int(payload[4:])
+            except ValueError:
+                referral_id = None
+
     user = await db.get_user(user_id)
 
-    if user and (user["blocked"] or not user["age_verified"] and user.get("age_denied", 0)):
+    if user and (user["blocked"] or user["age_denied"]):
         return
 
     if not user:
-        await db.add_user(user_id)
+        await db.add_user(user_id, referral_id)
+    elif user.get("referred_by") is None and referral_id:
+        if referral_id != user_id:
+            async with db.connect() as conn:
+                await conn.execute(
+                    "UPDATE users SET referred_by = ? WHERE user_id = ?",
+                    (referral_id, user_id),
+                )
+                await conn.commit()
 
     user = await db.get_user(user_id)
 
@@ -75,7 +100,6 @@ async def change_language_handler(callback: CallbackQuery):
         return
 
     await db.set_language(callback.from_user.id, lang)
-
     user = await db.get_user(callback.from_user.id)
 
     if user and user["age_verified"]:
@@ -97,7 +121,7 @@ async def age_yes_handler(callback: CallbackQuery):
     user_id = callback.from_user.id
     user = await db.get_user(user_id)
 
-    if user and user["blocked"]:
+    if not user or user["blocked"] or user["age_denied"]:
         await callback.answer("Қол жеткізу шектелген.", show_alert=True)
         return
 
@@ -105,6 +129,10 @@ async def age_yes_handler(callback: CallbackQuery):
 
     user = await db.get_user(user_id)
     lang = user["language"] or "kk"
+
+    # Реферал сыйақысын жас растағаннан кейін ғана беру
+    if user.get("referred_by"):
+        await reward_referrer(user["referred_by"], user_id)
 
     await callback.message.edit_text(
         t("welcome", lang),
@@ -116,15 +144,12 @@ async def age_yes_handler(callback: CallbackQuery):
 @router.callback_query(F.data == "age_no")
 async def age_no_handler(callback: CallbackQuery):
     user_id = callback.from_user.id
-
-    await db.block_user(user_id)
+    await db.deny_age(user_id)
 
     user = await db.get_user(user_id)
     lang = user["language"] if user else "kk"
 
-    await callback.message.edit_text(
-        t("age_denied", lang),
-    )
+    await callback.message.edit_text(t("age_denied", lang))
     await callback.answer()
 
 
@@ -139,33 +164,48 @@ async def open_video_handler(callback: CallbackQuery):
 
 
 async def show_media(callback: CallbackQuery, media_type: str):
-    user = await db.get_user(callback.from_user.id)
+    user_id = callback.from_user.id
+    user = await db.get_user(user_id)
 
-    if not user or user["blocked"] or not user["age_verified"]:
+    if not user or user["blocked"] or user["age_denied"] or not user["age_verified"]:
         await callback.answer("Қол жеткізу жоқ.", show_alert=True)
         return
 
     lang = user["language"] or "kk"
-
     media = await db.get_media(media_type, lang)
 
     if not media:
-        await callback.message.edit_text(
+        await callback.message.answer(
             t("no_media", lang),
-            reply_markup=back_keyboard(lang),
         )
         await callback.answer()
         return
 
-    balance = await get_user_balance(callback.from_user.id)
-    price = await db.get_price(media_type)
+    price = await get_media_price(media_type)
+    balance = await get_user_balance(user_id)
+
+    if balance < price:
+        await callback.answer(
+            t("not_enough", lang),
+            show_alert=True,
+        )
+        return
+
+    sent_count = 0
 
     for item in media:
+        # Әр медиа үшін бөлек төлем
+        purchased = await purchase_media(user_id, media_type)
+
+        if not purchased:
+            break
+
         try:
+            new_balance = await get_user_balance(user_id)
             caption = t(
                 "media_caption",
                 lang,
-                balance=balance,
+                balance=new_balance,
                 price=price,
             )
 
@@ -173,17 +213,31 @@ async def show_media(callback: CallbackQuery, media_type: str):
                 sent = await callback.message.answer_photo(
                     item["file_id"],
                     caption=caption,
-                    reply_markup=back_keyboard(lang),
                 )
             else:
                 sent = await callback.message.answer_video(
                     item["file_id"],
                     caption=caption,
-                    reply_markup=back_keyboard(lang),
                 )
+
+            schedule_deletion(
+                callback.bot,
+                user_id,
+                callback.message.chat.id,
+                sent.message_id,
+            )
+            sent_count += 1
 
         except Exception:
             logger.exception("Медиа жіберу қатесі: %s", item["id"])
+
+    if sent_count == 0:
+        await callback.message.answer(t("no_media", lang))
+    else:
+        balance = await get_user_balance(user_id)
+        await callback.message.answer(
+            t("balance", lang, balance=balance),
+        )
 
     await callback.answer()
 
@@ -192,7 +246,7 @@ async def show_media(callback: CallbackQuery, media_type: str):
 async def back_menu_handler(callback: CallbackQuery):
     user = await db.get_user(callback.from_user.id)
 
-    if not user or user["blocked"] or not user["age_verified"]:
+    if not user or user["blocked"] or user["age_denied"] or not user["age_verified"]:
         await callback.answer("Қол жеткізу жоқ.", show_alert=True)
         return
 
@@ -209,7 +263,7 @@ async def back_menu_handler(callback: CallbackQuery):
 async def referral_handler(callback: CallbackQuery):
     user = await db.get_user(callback.from_user.id)
 
-    if not user or user["blocked"] or not user["age_verified"]:
+    if not user or user["blocked"] or user["age_denied"] or not user["age_verified"]:
         await callback.answer("Қол жеткізу жоқ.", show_alert=True)
         return
 
@@ -226,7 +280,7 @@ async def referral_handler(callback: CallbackQuery):
 async def unknown_message_handler(message: Message):
     user = await db.get_user(message.from_user.id)
 
-    if not user or user["blocked"] or not user["age_verified"]:
+    if not user or user["blocked"] or user["age_denied"] or not user["age_verified"]:
         return
 
     lang = user["language"] or "kk"
