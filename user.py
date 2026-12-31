@@ -11,7 +11,7 @@ from keyboards import (
     language_kb, age_kb, main_menu_kb, content_type_kb,
     after_media_kb, referral_kb
 )
-from utils.texts import t
+from handlers.utils.texts import t
 from config import START_BALANCE, MEDIA_DELETE_AFTER, ADMIN_ID
 
 router = Router()
